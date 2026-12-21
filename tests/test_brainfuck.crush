@@ -1,0 +1,94 @@
+// test_brainfuck.crush -- unit tests for src/brainfuck.crush
+// run: crush-run run -L src --max-steps unlimited tests/test_brainfuck.crush < /dev/null
+import brainfuck { parse, check, run, run_with, eval, strip }
+
+fn eq(actual, expected, msg) {
+    if actual != expected {
+        throw "FAIL: " + msg + " -- expected " + json.stringify(expected) + ", got " + json.stringify(actual)
+    }
+}
+
+fn hello() {
+    return "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++."
+}
+
+fn main() {
+    // classic programs
+    eq(eval(hello()), "Hello World!\n", "hello world")
+    eq(eval("++++++++++++++++++++++++++>+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++<[>.+<-]"), "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "alphabet")
+    eq(eval("++++++++++>++++++++++++++++++++++++++++++++++++++++++++++++<[>.+<-]"), "0123456789", "digits")
+
+    // comments are ignored, including multi-byte ones
+    eq(eval("this is a comment ++++++++[>++++++++<-]>+. ✓ done"), "A", "comments")
+    eq(strip("a+b-c<d>e.f,g[h]i ✓"), "+-<>.,[]", "strip")
+
+    // input: echo until end of input (eof = zero)
+    eq(run(",[.,]", "héllo")["output"], "héllo", "echo keeps Latin-1 chars")
+    eq(run(",[.,]", "")["output"], "", "echo of empty input")
+    eq(run(",+.", "")["output"], conv.chr(1), "eof zero then +")
+
+    // eof modes
+    eq(run_with(",.", "", {"eof": "minus_one"})["tape"], [255], "eof minus_one stores 255")
+    eq(run_with("+++++,", "", {"eof": "keep"})["tape"], [5], "eof keep leaves the cell")
+    eq(run_with(",", "", {"eof": "bogus"})["ok"], false, "bad eof option")
+
+    // input past U+00FF is refused
+    eq(run(",.", "🦀")["ok"], false, "wide input char")
+
+    // cells wrap at both ends
+    eq(run("-", "")["tape"], [255], "0 - 1 wraps to 255")
+    eq(run("-+", "")["tape"], [0], "folded +- is a no-op")
+    eq(run("++++++++++++++++[>++++++++++++++++<-]>", "")["tape"], [0, 0], "16 * 16 wraps to 0")
+
+    // the tape grows to the right
+    let r = run(">>>>>+", "")
+    eq(r["ptr"], 5, "pointer after five moves")
+    eq(len(r["tape"]), 6, "tape grew to six cells")
+    eq(r["tape"][5], 1, "cell 5 set")
+
+    // clear loops
+    eq(run("+++++[-]", "")["tape"], [0], "[-] clears")
+    eq(run("+++++[+]", "")["tape"], [0], "[+] clears")
+    eq(parse("[-]")["ops"], [6], "[-] is one op")
+
+    // folding
+    let p = parse("+++>>-<")
+    eq(p["ok"], true, "parse ok")
+    eq(p["ops"], [0, 1, 0, 1], "ops folded")
+    eq(p["args"], [3, 2, 255, -1], "args folded")
+
+    // bracket errors
+    let e = check("+[\n++]]")
+    eq(e["ok"], false, "extra ] is an error")
+    eq(e["line"], 2, "extra ] line")
+    eq(e["col"], 4, "extra ] column")
+    let e2 = check("[[]")
+    eq(e2["ok"], false, "missing ] is an error")
+    eq(e2["col"], 1, "the unmatched [ is the first one")
+    eq(check("[[]]")["ok"], true, "balanced")
+    eq(run("]", "")["ok"], false, "run refuses unbalanced source")
+
+    // pointer limits
+    eq(run("<", "")["ok"], false, "left of cell 0")
+    eq(run_with(">>>", "", {"max_cells": 3})["ok"], false, "past max_cells")
+    eq(run_with(">>", "", {"max_cells": 3})["ok"], true, "within max_cells")
+
+    // step limit, with output kept
+    let s = run_with(".+[]", "", {"max_steps": 50})
+    eq(s["ok"], false, "infinite loop stops")
+    eq(s["steps"], 50, "steps counted")
+    eq(s["output"], conv.chr(0), "output before the stop is kept")
+
+    // eval throws on errors
+    let threw = false
+    try {
+        eval("[")
+    } catch err {
+        threw = true
+    }
+    eq(threw, true, "eval throws")
+
+    print("all brainfuck tests passed")
+}
+
+main()

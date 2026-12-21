@@ -1,0 +1,305 @@
+// brainfuck.crush -- a Brainfuck interpreter in pure Crush (zero capabilities).
+//
+// The program is parsed once into a compact op list: runs of + - and < > are
+// folded into one op each, [-] and [+] become a single "clear" op, and every
+// bracket gets its matching jump target up front. The op list then runs on a
+// tape of 8-bit cells that grows to the right on demand.
+//
+//   parse(src)                {ok, ops, args} or {ok: false, error, line, col}
+//   check(src)                {ok, error, line, col}: bracket check only
+//   run(src, input)           run with the default options
+//   run_with(src, input, o)   run with options (see run_with)
+//   eval(src)                 the output string; throws on any error
+//   strip(src)                the program with everything but the 8 commands removed
+//
+// Cells hold 0..255 and wrap. Output turns a cell into conv.chr(value) and
+// input turns each character into conv.ord(char), so ASCII round-trips
+// exactly; a character past U+00FF in the input is an error.
+
+// Op codes (internal).
+fn __op_add() { return 0 }
+fn __op_move() { return 1 }
+fn __op_out() { return 2 }
+fn __op_in() { return 3 }
+fn __op_jz() { return 4 }
+fn __op_jnz() { return 5 }
+fn __op_clear() { return 6 }
+
+// The characters of s. `for ch in s` walks len(s) BYTES, so it fails on
+// multi-byte text; str.char_at is character-indexed.
+fn __chars(s) {
+    let out = []
+    let i = 0
+    while true {
+        let ch = str.char_at(s, i)
+        if ch == "" {
+            break
+        }
+        out.push(ch)
+        i = i + 1
+    }
+    return out
+}
+
+fn __has(m, k) {
+    return collections.includes(collections.keys(m), k)
+}
+
+fn __opt(m, k, dflt) {
+    if __has(m, k) {
+        return m[k]
+    }
+    return dflt
+}
+
+fn __is_cmd(c) {
+    return c == "+" || c == "-" || c == "<" || c == ">" || c == "." || c == "," || c == "[" || c == "]"
+}
+
+fn __wrap8(v) {
+    return ((v % 256) + 256) % 256
+}
+
+fn __fail(msg, line, col) {
+    return {"ok": false, "error": msg, "line": line, "col": col}
+}
+
+// Parse a Brainfuck program. Any character that is not one of the eight
+// commands is a comment. Errors name the line and column (both 1-based) of
+// the unmatched bracket.
+pub fn parse(src) {
+    // 1. the commands, with where each one was in the source
+    let cmds = []
+    let lines = []
+    let cols = []
+    let line = 1
+    let col = 0
+    for ch in __chars(src) {
+        col = col + 1
+        if ch == "\n" {
+            line = line + 1
+            col = 0
+        } else if __is_cmd(ch) {
+            cmds.push(ch)
+            lines.push(line)
+            cols.push(col)
+        }
+    }
+
+    // 2. fold into ops and match brackets
+    let kinds = []
+    let args = []
+    let open_at = []     // op index of each pending [
+    let open_cmd = []    // command index of each pending [, for errors
+    let depth = 0
+    let n = len(cmds)
+    let i = 0
+    while i < n {
+        let c = cmds[i]
+        if c == "+" || c == "-" {
+            let d = 0
+            while i < n && (cmds[i] == "+" || cmds[i] == "-") {
+                if cmds[i] == "+" {
+                    d = d + 1
+                } else {
+                    d = d - 1
+                }
+                i = i + 1
+            }
+            d = __wrap8(d)
+            if d != 0 {
+                kinds.push(__op_add())
+                args.push(d)
+            }
+        } else if c == "<" || c == ">" {
+            let d = 0
+            while i < n && (cmds[i] == "<" || cmds[i] == ">") {
+                if cmds[i] == ">" {
+                    d = d + 1
+                } else {
+                    d = d - 1
+                }
+                i = i + 1
+            }
+            if d != 0 {
+                kinds.push(__op_move())
+                args.push(d)
+            }
+        } else if c == "." {
+            kinds.push(__op_out())
+            args.push(0)
+            i = i + 1
+        } else if c == "," {
+            kinds.push(__op_in())
+            args.push(0)
+            i = i + 1
+        } else if c == "[" && i + 2 < n && (cmds[i + 1] == "-" || cmds[i + 1] == "+") && cmds[i + 2] == "]" {
+            kinds.push(__op_clear())
+            args.push(0)
+            i = i + 3
+        } else if c == "[" {
+            if depth < len(open_at) {
+                open_at[depth] = len(kinds)
+                open_cmd[depth] = i
+            } else {
+                open_at.push(len(kinds))
+                open_cmd.push(i)
+            }
+            depth = depth + 1
+            kinds.push(__op_jz())
+            args.push(-1)
+            i = i + 1
+        } else {
+            // c == "]"
+            if depth == 0 {
+                return __fail("unmatched ] at line " + lines[i] + ", column " + cols[i], lines[i], cols[i])
+            }
+            depth = depth - 1
+            let j = open_at[depth]
+            let here = len(kinds)
+            kinds.push(__op_jnz())
+            args.push(j)
+            args[j] = here
+            i = i + 1
+        }
+    }
+    if depth > 0 {
+        let k = open_cmd[depth - 1]
+        return __fail("unmatched [ at line " + lines[k] + ", column " + cols[k], lines[k], cols[k])
+    }
+    return {"ok": true, "ops": kinds, "args": args}
+}
+
+// Only the bracket check: {ok: true} or the parse error.
+pub fn check(src) {
+    let p = parse(src)
+    if p["ok"] {
+        return {"ok": true, "error": "", "line": 0, "col": 0}
+    }
+    return p
+}
+
+// The program with every non-command character removed.
+pub fn strip(src) {
+    let out = []
+    for ch in __chars(src) {
+        if __is_cmd(ch) {
+            out.push(ch)
+        }
+    }
+    return str.join(out, "")
+}
+
+pub fn run(src, input) {
+    return run_with(src, input, {})
+}
+
+// Options (all optional):
+//   max_steps  ops to execute before giving up (default 10000000)
+//   max_cells  how far right the tape may grow (default 30000)
+//   eof        what , stores at end of input: "zero" (default), "keep"
+//              (leave the cell as it is) or "minus_one" (store 255)
+//
+// Returns {ok, output, error, steps, ptr, tape}. On an error, output holds
+// what the program printed before it stopped.
+pub fn run_with(src, input, opts) {
+    let max_steps = __opt(opts, "max_steps", 10000000)
+    let max_cells = __opt(opts, "max_cells", 30000)
+    let eof = __opt(opts, "eof", "zero")
+    if eof != "zero" && eof != "keep" && eof != "minus_one" {
+        return {"ok": false, "output": "", "error": "eof must be \"zero\", \"keep\" or \"minus_one\", got " + json.stringify(eof), "steps": 0, "ptr": 0, "tape": []}
+    }
+
+    let p = parse(src)
+    if !p["ok"] {
+        return {"ok": false, "output": "", "error": p["error"], "steps": 0, "ptr": 0, "tape": []}
+    }
+    let kinds = p["ops"]
+    let args = p["args"]
+
+    // the input, as cell values
+    let inbuf = []
+    for ch in __chars(input) {
+        let v = conv.ord(ch)
+        if v > 255 {
+            return {"ok": false, "output": "", "error": "input character " + json.stringify(ch) + " does not fit in an 8-bit cell", "steps": 0, "ptr": 0, "tape": []}
+        }
+        inbuf.push(v)
+    }
+    let inpos = 0
+
+    let tape = [0]
+    let ptr = 0
+    let out = []
+    let steps = 0
+    let err = ""
+    let n = len(kinds)
+    let pc = 0
+
+    while pc < n {
+        if steps >= max_steps {
+            err = "step limit reached (" + max_steps + " ops)"
+            break
+        }
+        steps = steps + 1
+        let k = kinds[pc]
+        if k == 0 {
+            tape[ptr] = (tape[ptr] + args[pc]) % 256
+            pc = pc + 1
+        } else if k == 1 {
+            ptr = ptr + args[pc]
+            if ptr < 0 {
+                err = "pointer moved left of cell 0"
+                break
+            }
+            if ptr >= max_cells {
+                err = "pointer moved past cell " + (max_cells - 1) + " (max_cells is " + max_cells + ")"
+                break
+            }
+            while ptr >= len(tape) {
+                tape.push(0)
+            }
+            pc = pc + 1
+        } else if k == 4 {
+            if tape[ptr] == 0 {
+                pc = args[pc] + 1
+            } else {
+                pc = pc + 1
+            }
+        } else if k == 5 {
+            if tape[ptr] != 0 {
+                pc = args[pc] + 1
+            } else {
+                pc = pc + 1
+            }
+        } else if k == 2 {
+            out.push(conv.chr(tape[ptr]))
+            pc = pc + 1
+        } else if k == 6 {
+            tape[ptr] = 0
+            pc = pc + 1
+        } else {
+            // k == 3: input
+            if inpos < len(inbuf) {
+                tape[ptr] = inbuf[inpos]
+                inpos = inpos + 1
+            } else if eof == "zero" {
+                tape[ptr] = 0
+            } else if eof == "minus_one" {
+                tape[ptr] = 255
+            }
+            pc = pc + 1
+        }
+    }
+
+    return {"ok": err == "", "output": str.join(out, ""), "error": err, "steps": steps, "ptr": ptr, "tape": tape}
+}
+
+// The output of a program with no input; throws on any error.
+pub fn eval(src) {
+    let r = run(src, "")
+    if !r["ok"] {
+        throw "brainfuck: " + r["error"]
+    }
+    return r["output"]
+}

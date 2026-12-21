@@ -1,0 +1,13 @@
+[capsule]
+name        = "brainfuck"
+version     = "0.1.0"
+description = "Brainfuck interpreter in pure Crush (zero capabilities): folded ops, matched brackets with line/column errors, a growing 8-bit tape, input, and step limits."
+entry       = "src/brainfuck.crush"
+language    = "crush"
+category    = "library"
+license     = "MIT OR Apache-2.0"
+platforms   = ["linux", "macos"]
+
+[capabilities]
+required = []
+optional = []
