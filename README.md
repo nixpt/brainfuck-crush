@@ -75,7 +75,7 @@ higher `--max-steps` (the tests use `--max-steps unlimited`).
 Checks that `src/brainfuck.crush` needs no capabilities, runs the unit tests
 (classic programs, input and end of input, wrapping, tape growth, folding,
 bracket errors with positions, pointer and step limits) and `crush-pkg check`.
-CI runs the same script on Crush 0.13.0.
+CI runs the same script on Crush 0.16.0.
 
 ## License
 
